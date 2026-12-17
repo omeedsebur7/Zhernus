@@ -1,0 +1,33 @@
+{
+  "name": "ژێرنووس | Zhernus",
+  "short_name": "Zhernus",
+  "description": "وەرگێڕانی خێرا و وردی ڤیدیۆی یوتیوب و فایلی ئامێر بۆ ژێرنووسی کوردیی سۆرانی",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "dir": "rtl",
+  "lang": "ckb",
+  "background_color": "#070a12",
+  "theme_color": "#070a12",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
