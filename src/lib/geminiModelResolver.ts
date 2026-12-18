@@ -1,85 +1,116 @@
 import { DEFAULT_GEMINI_MODEL } from './storage';
 
-const FALLBACK_FLASH_MODELS = [
+const CAPABLE_FALLBACK_MODELS = [
   'gemini-3.5-flash',
   'gemini-2.5-flash',
   'gemini-2.0-flash',
 ];
 
-let cachedResolvedDefaultModel: { apiKeyPrefix: string; modelId: string } | null = null;
+let cachedResolvedModel: { apiKeyPrefix: string; modelId: string } | null = null;
+let inFlightResolution: Promise<string | null> | null = null;
 
 /**
- * If the user kept the default `gemini-3.5-flash` slug and Google's endpoint returns 404
- * (e.g., on keys where Google serves `gemini-2.5-flash` or `gemini-3-flash-preview`),
- * automatically discovers and caches the highest working Gemini Flash model on that key
- * so users never hit an unexpected 404 interruption.
+ * Returns the cached working strong Gemini model if default `gemini-3.5-flash` was previously
+ * resolved on this API key, avoiding wasted 404 round-trips on parallel batches.
+ */
+export function getActiveGeminiModelId(requestedModelId: string, apiKey: string): string {
+  const trimmed = requestedModelId.trim() || DEFAULT_GEMINI_MODEL;
+  if (trimmed !== DEFAULT_GEMINI_MODEL) {
+    return trimmed;
+  }
+  const keyPrefix = apiKey.slice(0, 12);
+  if (cachedResolvedModel && cachedResolvedModel.apiKeyPrefix === keyPrefix) {
+    return cachedResolvedModel.modelId;
+  }
+  return trimmed;
+}
+
+/**
+ * If default `gemini-3.5-flash` returns 404 on a user's key, resolves to the strongest
+ * full-capability Gemini model available (strictly excluding weak `lite`, `mini`, or `8b` models
+ * that hallucinate Kurdish Sorani grammar), deduplicating concurrent calls across parallel workers.
  */
 export async function resolveFallbackGeminiModelOn404(
   requestedModelId: string,
   apiKey: string
 ): Promise<string | null> {
   const trimmedReq = requestedModelId.trim() || DEFAULT_GEMINI_MODEL;
-  // Only auto-fallback when using the default slug
   if (trimmedReq !== DEFAULT_GEMINI_MODEL) {
     return null;
   }
 
   const keyPrefix = apiKey.slice(0, 12);
   if (
-    cachedResolvedDefaultModel &&
-    cachedResolvedDefaultModel.apiKeyPrefix === keyPrefix &&
-    cachedResolvedDefaultModel.modelId !== trimmedReq
+    cachedResolvedModel &&
+    cachedResolvedModel.apiKeyPrefix === keyPrefix &&
+    cachedResolvedModel.modelId !== trimmedReq
   ) {
-    return cachedResolvedDefaultModel.modelId;
+    return cachedResolvedModel.modelId;
   }
 
-  try {
-    const listRes = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`,
-      { signal: AbortSignal.timeout(6000) }
-    );
-    if (listRes.ok) {
-      const data = await listRes.json();
-      const availableNames: string[] = (Array.isArray(data?.models) ? data.models : [])
-        .filter((m: { supportedGenerationMethods?: string[] }) =>
-          Array.isArray(m?.supportedGenerationMethods)
-            ? m.supportedGenerationMethods.includes('generateContent')
-            : true
-        )
-        .map((m: { name?: string }) => String(m?.name || '').replace(/^models\//, ''));
+  if (inFlightResolution) {
+    return inFlightResolution;
+  }
 
-      // Prefer newest flash model available on the user's account
-      const preferredOrder = [
-        'gemini-3.5-flash',
-        'gemini-3-flash-preview',
-        'gemini-3.0-flash',
-        'gemini-2.5-flash',
-        'gemini-2.0-flash',
-      ];
+  inFlightResolution = (async () => {
+    try {
+      const listRes = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`,
+        { signal: AbortSignal.timeout(5000) }
+      );
+      if (listRes.ok) {
+        const data = await listRes.json();
+        const availableNames: string[] = (Array.isArray(data?.models) ? data.models : [])
+          .filter((m: { supportedGenerationMethods?: string[] }) =>
+            Array.isArray(m?.supportedGenerationMethods)
+              ? m.supportedGenerationMethods.includes('generateContent')
+              : true
+          )
+          .map((m: { name?: string }) => String(m?.name || '').replace(/^models\//, ''));
 
-      for (const candidate of preferredOrder) {
-        if (candidate !== trimmedReq && availableNames.includes(candidate)) {
-          cachedResolvedDefaultModel = { apiKeyPrefix: keyPrefix, modelId: candidate };
-          return candidate;
+        // Strong capable models only — never downgrade to lite / mini / 8b variants
+        const preferredStrongOrder = [
+          'gemini-3.5-flash',
+          'gemini-3-flash-preview',
+          'gemini-3.0-flash',
+          'gemini-2.5-flash',
+          'gemini-2.5-pro',
+          'gemini-2.0-flash',
+        ];
+
+        for (const candidate of preferredStrongOrder) {
+          if (candidate !== trimmedReq && availableNames.includes(candidate)) {
+            cachedResolvedModel = { apiKeyPrefix: keyPrefix, modelId: candidate };
+            return candidate;
+          }
+        }
+
+        const anyCapableFlash = availableNames.find(
+          (n) =>
+            /^gemini-.*flash/i.test(n) &&
+            !/lite|mini|-8b|tts|image|audio|thinking-exp/i.test(n)
+        );
+        if (anyCapableFlash && anyCapableFlash !== trimmedReq) {
+          cachedResolvedModel = { apiKeyPrefix: keyPrefix, modelId: anyCapableFlash };
+          return anyCapableFlash;
         }
       }
+    } catch {
+      // Fall back to static capable list
+    }
 
-      const anyFlash = availableNames.find(
-        (n) => /^gemini-.*flash/i.test(n) && !/tts|image|thinking-exp/i.test(n)
-      );
-      if (anyFlash && anyFlash !== trimmedReq) {
-        cachedResolvedDefaultModel = { apiKeyPrefix: keyPrefix, modelId: anyFlash };
-        return anyFlash;
+    for (const fb of CAPABLE_FALLBACK_MODELS) {
+      if (fb !== trimmedReq) {
+        cachedResolvedModel = { apiKeyPrefix: keyPrefix, modelId: fb };
+        return fb;
       }
     }
-  } catch {
-    // Fall back to static candidate list below
-  }
+    return null;
+  })();
 
-  for (const fb of FALLBACK_FLASH_MODELS) {
-    if (fb !== trimmedReq) {
-      return fb;
-    }
+  try {
+    return await inFlightResolution;
+  } finally {
+    inFlightResolution = null;
   }
-  return null;
 }

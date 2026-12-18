@@ -21,19 +21,19 @@ export function buildSrtContent(
   syncOffsetSec = 0,
   includeOriginal = false
 ): string {
-  const blocks = cues.map((cue, index) => {
-    const start = Math.max(0, cue.start + syncOffsetSec);
-    const end = Math.max(start + 0.15, cue.end + syncOffsetSec);
+  const blocks = cues.map((cue) => {
+    // Preserve original start and end 100% verbatim when syncOffsetSec === 0
+    const start = syncOffsetSec === 0 ? cue.start : Math.max(0, cue.start + syncOffsetSec);
+    const end = syncOffsetSec === 0 ? cue.end : Math.max(start, cue.end + syncOffsetSec);
     const kurdishFormatted = formatKurdishBidiForExport(cue.translatedText || cue.originalText);
     const body =
       includeOriginal && cue.originalText
         ? `${kurdishFormatted}\n${cue.originalText.trim()}`
         : kurdishFormatted;
 
-    return `${index + 1}\n${formatTimestamp(start, ',')} --> ${formatTimestamp(end, ',')}\n${body}`;
+    return `${cue.id}\n${formatTimestamp(start, ',')} --> ${formatTimestamp(end, ',')}\n${body}`;
   });
 
-  // Prefix UTF-8 BOM (\uFEFF) so VLC on Windows/Android always detects UTF-8 Kurdish encoding
   return `\uFEFF${blocks.join('\n\n')}\n`;
 }
 
@@ -42,16 +42,17 @@ export function buildVttContent(
   syncOffsetSec = 0,
   includeOriginal = false
 ): string {
-  const blocks = cues.map((cue, index) => {
-    const start = Math.max(0, cue.start + syncOffsetSec);
-    const end = Math.max(start + 0.15, cue.end + syncOffsetSec);
+  const blocks = cues.map((cue) => {
+    // Preserve original start and end 100% verbatim when syncOffsetSec === 0
+    const start = syncOffsetSec === 0 ? cue.start : Math.max(0, cue.start + syncOffsetSec);
+    const end = syncOffsetSec === 0 ? cue.end : Math.max(start, cue.end + syncOffsetSec);
     const kurdishFormatted = formatKurdishBidiForExport(cue.translatedText || cue.originalText);
     const body =
       includeOriginal && cue.originalText
         ? `${kurdishFormatted}\n${cue.originalText.trim()}`
         : kurdishFormatted;
 
-    return `${index + 1}\n${formatTimestamp(start, '.')} --> ${formatTimestamp(end, '.')}\n${body}`;
+    return `${cue.id}\n${formatTimestamp(start, '.')} --> ${formatTimestamp(end, '.')}\n${body}`;
   });
 
   return `WEBVTT\n\n${blocks.join('\n\n')}\n`;

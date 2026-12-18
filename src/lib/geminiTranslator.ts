@@ -4,7 +4,10 @@ import type {
   SubtitleCue,
   VideoContextBrief,
 } from '../types';
-import { resolveFallbackGeminiModelOn404 } from './geminiModelResolver';
+import {
+  getActiveGeminiModelId,
+  resolveFallbackGeminiModelOn404,
+} from './geminiModelResolver';
 import {
   normalizeSoraniSubtitleText,
   postProcessAndValidateOneToOne,
@@ -16,18 +19,13 @@ interface IndexedLine {
   text: string;
 }
 
-interface ProofreadInputLine {
-  id: number;
-  original: string;
-  kurdish: string;
-}
+const SHORT_VIDEO_SINGLE_CALL_MAX_LINES = 59; // Under 60 lines -> single fast call, no pre-pass!
+const BATCH_SIZE = 42;                        // Optimal 35–50 lines per batch
+const CONCURRENT_BATCHES = 4;                 // 3–4 parallel batches via Promise worker pool
+const PREVIOUS_CONTEXT_LINES = 3;             // 2–3 read-only lines from previous batch
+const TRANSLATION_TEMPERATURE = 0.15;         // High accuracy, zero hallucination
 
-const TRANSCREATE_BATCH_SIZE = 32; // 25–40 items per batch
-const PROOFREAD_BATCH_SIZE = 38;   // Fast proofreader batch size
-const CONCURRENT_BATCHES = 3;
-const CONTEXT_OVERLAP_LINES = 4;   // 3–5 lines of previous batch as read-only context
-
-const CONTEXT_BRIEF_SCHEMA = {
+const LIGHTWEIGHT_CONTEXT_SCHEMA = {
   type: 'OBJECT',
   properties: {
     genre: { type: 'STRING' },
@@ -61,284 +59,212 @@ const LINE_ARRAY_SCHEMA = {
 };
 
 /**
- * Builds the exact Stage 2 Transcreation System Prompt required by specification,
- * injecting the Stage 1 {{CONTEXT_BRIEF}} and {{GLOSSARY}}.
+ * Exact precision-focused Kurdish (Sorani) Subtitle System Prompt.
  */
-function buildTranscreationSystemPrompt(brief: VideoContextBrief): string {
-  const contextSummary = `${brief.genre} | Tone: ${brief.tone} | Register: ${brief.register}`;
-  const glossarySummary =
-    brief.glossary.length > 0
-      ? brief.glossary.map((g) => `${g.source} = ${g.kurdish}`).join(', ')
-      : 'Keep proper nouns, brand names, and technical terms consistent.';
+function buildPrecisionSoraniSystemPrompt(contextText: string): string {
+  return `You are an expert Kurdish (Sorani) subtitle translator.
+Your #1 priority is ACCURATE, COMPLETE MEANING expressed in natural, fluent Sorani Kurdish that captures the speaker's real tone and intent.
 
-  return `You are an elite Kurdish (Sorani) audiovisual subtitle translator and cultural adaptor.
-Your goal is NOT literal translation; your goal is TRANSCREATION—capturing the exact emotion, tone, humor, sarcasm, and soul of the speaker as if they originally spoke natural Sorani Kurdish.
-
-Context of this video: ${contextSummary}
-Glossary (keep consistent): ${glossarySummary}
+Context (if provided): ${contextText}
 
 STRICT RULES:
-1. Natural Kurdish Flow: Always follow natural Sorani syntax (SOV) and idioms. Never translate idioms literally; replace them with the closest natural Kurdish equivalent.
-2. Match the Register:
-   - Casual/Vlog/Street talk: Use natural everyday spoken Sorani.
-   - Formal/Documentary/News: Use eloquent, standard Sorani.
-3. Subtitle Readability: Keep lines concise (aim for max 42 characters per line) without losing the emotional impact.
-4. Pure Sorani Unicode: Strictly use proper Sorani characters (ک، ی، ە، ڕ، ڵ، ۆ، ێ). Never use Arabic letters (ك، ي، ى).
-5. Strict Structure: Return ONLY valid JSON matching the exact input IDs. Never merge, split, or skip IDs.`;
+1. Complete Meaning First (Zero Omissions): Translate the FULL meaning of every line accurately. NEVER summarize, shorten, drop details, or invent ideas that are not in the original speech.
+2. Natural Sorani Flow: Use natural Sorani Kurdish sentence structure, grammar, and everyday phrasing that matches the speaker's tone (casual for vlogs/conversations, clear and standard for educational/documentary content). Avoid stiff word-for-word robotic phrasing, but never drift away from the actual meaning.
+3. KEEP THESE WORDS UNTRANSLATED (CRITICAL):
+   - NEVER force-translate proper nouns, people's names, channel names, places, products, software, games, or brand names (keep them as-is, e.g., YouTube, iPhone, Instagram, ChatGPT, Google, Windows, React, Tesla).
+   - NEVER invent awkward dictionary translations for modern tech, coding, internet, social media, or scientific terms that Kurdish speakers naturally keep as-is (e.g., AI, API, Wi-Fi, PDF, Link, Server, Code, Prompt, Subscribe, Follow, Update, Download, Podcast, App). Either keep them in their original English spelling or use the exact natural loanword Kurdish speakers actually say in daily speech (e.g., ڤیدیۆ، لینک، مۆبایل، ئەپ، سەبسکرایب) — whichever reads most naturally in context.
+   - If the speaker mentions a specific UI button, command, quote, or English term explicitly, keep that term intact.
+4. Pure Sorani Unicode: For all Kurdish text, strictly use proper Sorani characters (ک، ی، ە، ڕ، ڵ، ۆ، ێ) and never Arabic variants (ك، ي، ى). Do NOT alter or transliterate English words that should stay in English.
+5. Exact 1:1 JSON Alignment: Return ONLY valid JSON matching every input \`id\` in the exact same order. Never merge, split, or skip any ID.`;
 }
 
-function buildProofreaderSystemPrompt(brief: VideoContextBrief): string {
-  const contextSummary = `${brief.genre} | Tone: ${brief.tone} | Register: ${brief.register}`;
-  const glossarySummary =
-    brief.glossary.length > 0
-      ? brief.glossary.map((g) => `${g.source} = ${g.kurdish}`).join(', ')
-      : 'Standard consistent terminology';
-
-  return `You are a senior native Central Kurdish (Sorani - کوردیی سۆرانی) subtitle editor and proofreader.
-Compare each item's "original" text against its draft "kurdish" transcreation and return the polished final Kurdish Sorani line for every exact "id".
-
-Video Context: ${contextSummary}
-Glossary (enforce strictly): ${glossarySummary}
-
-PROOFREADING CHECKLIST:
-1. Eliminate Literalism: Rewrite any sentence that sounds robotic, stiff, or literally translated word-for-word from English, Arabic, Persian, or Turkish into idiomatic, natural Sorani Kurdish (SOV flow) capturing the speaker's true emotion, humor, or sarcasm.
-2. Fix Sorani Grammar: Correct attached pronouns (-م، -ت، -ی، -مان، -تان، -یان), ergative past-tense constructions, izafe markers (-ی / -ە), and verb tenses so every sentence sounds effortlessly native.
-3. Foreign Words Check: Ensure no unintended untranslated foreign filler words remain (only preserve intentional brand names, proper nouns, software/technical terms, URLs, or glossary-specified terms).
-4. Concise Readability & Pure Sorani Unicode: Aim for max ~42 characters per line. Strictly use pure Sorani Unicode characters (ک، ی، ە، ڕ، ڵ، ۆ، ێ) — NEVER Arabic (ك، ي، ى، ة).
-5. Strict 1-to-1 Structure: Return ONLY a JSON array [{ "id": number, "text": string }] matching every input "id" 1:1. Never merge, split, or skip IDs.`;
-}
-
-export interface TranscreationStageUpdate {
+export interface TranslationStageUpdate {
   stage: PipelineStage;
-  percent: number; // 0..100 within the translation pipeline
+  percent: number;
   stageLabel: string;
   detail?: string;
   partialCues?: SubtitleCue[];
 }
 
-export interface TranscreationResult {
+export interface TranslationPipelineOutput {
   cues: SubtitleCue[];
-  contextBrief: VideoContextBrief;
+  contextBrief?: VideoContextBrief;
 }
 
 /**
- * 4-Stage High-Accuracy Kurdish (Sorani) "Transcreation" Subtitle Engine:
- * - Stage 1: Context & Tone Extraction (genre, tone, register, glossary)
- * - Stage 2: Batched Transcreation (25–40 lines/batch, 4-line read-only overlap, temp 0.3)
- * - Stage 3: AI Proofreader Pass (temp 0.1 comparing original vs draft Kurdish)
- * - Stage 4: Deterministic Code-Level Post-Processing (pure Sorani Unicode, \u200F RLM, 1:1 timestamp validation)
+ * High-Speed, High-Accuracy Kurdish (Sorani) Subtitle Translation Engine:
+ * - Short videos (< 60 lines): Single fast LLM call (no pre-pass, no proofreader bottleneck).
+ * - Longer videos (>= 60 lines): 1 ultra-fast lightweight context brief -> 4 concurrent parallel batches
+ *   of 42 lines with 3 read-only overlap lines at `temperature: 0.15`.
+ * - Surgical missing-ID retry: If any batch omits an ID, retries ONLY the missing IDs.
+ * - Verbatim timestamp lock: Never sends, modifies, stretches, or recalculates original `start`/`end` timestamps.
  */
 export async function translateCuesToKurdishSorani(
   rawCues: RawCue[],
   geminiApiKey: string,
   geminiModelId: string,
-  onStageUpdate?: (update: TranscreationStageUpdate) => void,
+  onStageUpdate?: (update: TranslationStageUpdate) => void,
   signal?: AbortSignal,
   videoTitle?: string
-): Promise<TranscreationResult> {
+): Promise<TranslationPipelineOutput> {
   const cleanKey = geminiApiKey.trim();
   if (!cleanKey) {
     throw new Error('کلیلی Gemini API داخڵ نەکراوە. تکایە لە بەشی ڕێکخستنەکان دایبنێ.');
   }
 
-  const modelId = geminiModelId.trim() || DEFAULT_GEMINI_MODEL;
+  const requestedModel = geminiModelId.trim() || DEFAULT_GEMINI_MODEL;
   if (rawCues.length === 0) {
-    return {
-      cues: [],
-      contextBrief: {
-        genre: 'general',
-        tone: 'natural',
-        register: 'everyday spoken Sorani',
-        glossary: [],
-      },
-    };
+    return { cues: [] };
   }
 
-  // ============================================================================
-  // STAGE 1 — Context & Tone Extraction
-  // ============================================================================
-  throwIfAborted(signal);
-  onStageUpdate?.({
-    stage: 'context-brief',
-    percent: 4,
-    stageLabel: 'قۆناغی ١/٤: شیکردنەوەی شێواز، هەست و فەرهەنگی ڤیدیۆکە...',
-    detail: 'دەستنیشانکردنی جۆری ڤیدیۆ، تۆنی قسەکەر و زاراوە دووبارەبووەکان',
-  });
-
-  const contextBrief = await extractVideoContextBrief(
-    rawCues,
-    cleanKey,
-    modelId,
-    videoTitle,
-    signal
-  );
-
-  onStageUpdate?.({
-    stage: 'context-brief',
-    percent: 14,
-    stageLabel: 'قۆناغی ١/٤: ناسنامەی زمانەوانی و تۆنی ڤیدیۆکە ئامادە کرا',
-    detail: `${contextBrief.genre} • ${contextBrief.tone} (${contextBrief.glossary.length} زاراوەی تایبەت)`,
-  });
-
-  // ============================================================================
-  // STAGE 2 — Batched Transcreation with Overlap (25–40 lines, 4-line overlap, temp 0.3)
-  // ============================================================================
+  // Strip ALL timestamps — only send { id, text } so timestamps remain 100% untouched
   const strippedLines: IndexedLine[] = rawCues.map((c) => ({
     id: c.id,
     text: c.originalText,
   }));
 
-  const stage2Batches: Array<{
+  // ============================================================================
+  // FAST PATH FOR SHORT VIDEOS (< 60 lines): Single call, zero extra pre-pass!
+  // ============================================================================
+  if (strippedLines.length <= SHORT_VIDEO_SINGLE_CALL_MAX_LINES) {
+    throwIfAborted(signal);
+    const contextText = videoTitle ? `Video Title: "${videoTitle}"` : 'General video';
+    const systemPrompt = buildPrecisionSoraniSystemPrompt(contextText);
+
+    onStageUpdate?.({
+      stage: 'gemini-translate',
+      percent: 12,
+      stageLabel: 'وەرگێڕانی خێرا و ورد بۆ کوردیی سۆرانی...',
+      detail: `وەرگێڕانی یەکپارچەی ${strippedLines.length} دێڕ بە یەک هەنگاو`,
+    });
+
+    const singleCallMap = await translateBatchWithSurgicalRetry(
+      strippedLines,
+      [],
+      systemPrompt,
+      cleanKey,
+      requestedModel,
+      signal
+    );
+
+    onStageUpdate?.({
+      stage: 'post-process',
+      percent: 96,
+      stageLabel: 'ڕێکخستنی یونیکۆدی سۆرانی و پشکنینی ١:١ی کاتەکان...',
+    });
+
+    const finalCues = postProcessAndValidateOneToOne(rawCues, singleCallMap);
+
+    onStageUpdate?.({
+      stage: 'post-process',
+      percent: 100,
+      stageLabel: 'وەرگێڕان بە سەرکەوتوویی تەواو بوو',
+      partialCues: finalCues,
+    });
+
+    return { cues: finalCues };
+  }
+
+  // ============================================================================
+  // LONGER VIDEOS (>= 60 lines): Ultra-lightweight context + 4x parallel batches
+  // ============================================================================
+  throwIfAborted(signal);
+  onStageUpdate?.({
+    stage: 'context-brief',
+    percent: 5,
+    stageLabel: 'ئامادەکردنی خێرای شێواز و زاراوەکانی ڤیدیۆکە...',
+  });
+
+  const contextBrief = await extractLightweightContextBrief(
+    rawCues,
+    cleanKey,
+    requestedModel,
+    videoTitle,
+    signal
+  );
+
+  const formattedContext = formatContextBriefString(contextBrief, videoTitle);
+  const systemPrompt = buildPrecisionSoraniSystemPrompt(formattedContext);
+
+  const batches: Array<{
+    batchIndex: number;
     contextLines: IndexedLine[];
     targetLines: IndexedLine[];
   }> = [];
 
-  for (let start = 0; start < strippedLines.length; start += TRANSCREATE_BATCH_SIZE) {
-    const contextStart = Math.max(0, start - CONTEXT_OVERLAP_LINES);
-    stage2Batches.push({
-      contextLines: strippedLines.slice(contextStart, start),
-      targetLines: strippedLines.slice(start, start + TRANSCREATE_BATCH_SIZE),
+  for (let start = 0; start < strippedLines.length; start += BATCH_SIZE) {
+    const ctxStart = Math.max(0, start - PREVIOUS_CONTEXT_LINES);
+    batches.push({
+      batchIndex: batches.length,
+      contextLines: strippedLines.slice(ctxStart, start),
+      targetLines: strippedLines.slice(start, start + BATCH_SIZE),
     });
   }
 
-  const stage2SystemPrompt = buildTranscreationSystemPrompt(contextBrief);
-  const draftMap = new Map<number, string>();
-  let stage2Done = 0;
-  let stage2Cursor = 0;
+  const translationMap = new Map<number, string>();
+  let completedBatches = 0;
+  let nextBatchCursor = 0;
 
   onStageUpdate?.({
-    stage: 'transcreate',
-    percent: 16,
-    stageLabel: 'قۆناغی ٢/٤: داڕشتنەوەی زیندووی کوردیی سۆرانی (Transcreation)...',
-    detail: `٠ لە ${stage2Batches.length} بەش`,
+    stage: 'gemini-translate',
+    percent: 14,
+    stageLabel: 'وەرگێڕانی هاوتەریب بۆ کوردیی سۆرانی...',
+    detail: `٠ لە ${batches.length} بەش (${Math.min(CONCURRENT_BATCHES, batches.length)} بەش پێکەوە)`,
   });
 
-  async function stage2Worker(): Promise<void> {
-    while (stage2Cursor < stage2Batches.length) {
+  // Controlled parallel Promise worker pool (4 batches running concurrently)
+  async function batchWorker(): Promise<void> {
+    while (nextBatchCursor < batches.length) {
       throwIfAborted(signal);
-      const batch = stage2Batches[stage2Cursor++];
+      const batch = batches[nextBatchCursor++];
 
-      const batchMap = await transcreateBatchWithValidation(
+      const batchMap = await translateBatchWithSurgicalRetry(
         batch.targetLines,
         batch.contextLines,
-        stage2SystemPrompt,
+        systemPrompt,
         cleanKey,
-        modelId,
+        requestedModel,
         signal
       );
 
       batchMap.forEach((txt, id) => {
-        draftMap.set(id, normalizeSoraniSubtitleText(txt));
+        translationMap.set(id, normalizeSoraniSubtitleText(txt));
       });
 
-      stage2Done++;
-      const stage2Pct = 16 + Math.round((stage2Done / stage2Batches.length) * 48); // 16% -> 64%
+      completedBatches++;
+      const pct = 14 + Math.round((completedBatches / batches.length) * 82); // 14% -> 96%
 
       const partialMerged: SubtitleCue[] = rawCues.map((cue) => ({
         ...cue,
-        translatedText: draftMap.get(cue.id) ?? '',
+        translatedText: translationMap.get(cue.id) ?? '',
       }));
 
       onStageUpdate?.({
-        stage: 'transcreate',
-        percent: stage2Pct,
-        stageLabel: 'قۆناغی ٢/٤: داڕشتنەوەی زیندووی کوردیی سۆرانی (Transcreation)...',
-        detail: `بەشی ${stage2Done} لە ${stage2Batches.length} تەواو بوو`,
+        stage: 'gemini-translate',
+        percent: pct,
+        stageLabel: 'وەرگێڕانی هاوتەریب بۆ کوردیی سۆرانی...',
+        detail: `بەشی ${completedBatches} لە ${batches.length} تەواو بوو`,
         partialCues: partialMerged,
       });
     }
   }
 
-  await Promise.all(
-    Array.from({ length: Math.min(CONCURRENT_BATCHES, stage2Batches.length) }, () =>
-      stage2Worker()
-    )
-  );
+  const workerCount = Math.min(CONCURRENT_BATCHES, batches.length);
+  await Promise.all(Array.from({ length: workerCount }, () => batchWorker()));
 
-  // ============================================================================
-  // STAGE 3 — AI Proofreader Pass (temp 0.1 comparing original vs draft Kurdish)
-  // ============================================================================
-  throwIfAborted(signal);
-  const proofreadInputs: ProofreadInputLine[] = rawCues.map((c) => ({
-    id: c.id,
-    original: c.originalText,
-    kurdish: draftMap.get(c.id) || '',
-  }));
-
-  const stage3Batches: ProofreadInputLine[][] = [];
-  for (let start = 0; start < proofreadInputs.length; start += PROOFREAD_BATCH_SIZE) {
-    stage3Batches.push(proofreadInputs.slice(start, start + PROOFREAD_BATCH_SIZE));
-  }
-
-  const stage3SystemPrompt = buildProofreaderSystemPrompt(contextBrief);
-  const polishedMap = new Map<number, string>(draftMap);
-  let stage3Done = 0;
-  let stage3Cursor = 0;
-
-  onStageUpdate?.({
-    stage: 'proofread',
-    percent: 66,
-    stageLabel: 'قۆناغی ٣/٤: پێداچوونەوەی ڕێزمان و ڕەوانبێژیی سۆرانی (AI Proofreader)...',
-    detail: `٠ لە ${stage3Batches.length} بەش`,
-  });
-
-  async function stage3Worker(): Promise<void> {
-    while (stage3Cursor < stage3Batches.length) {
-      throwIfAborted(signal);
-      const batch = stage3Batches[stage3Cursor++];
-
-      const batchPolished = await proofreadBatchWithValidation(
-        batch,
-        stage3SystemPrompt,
-        cleanKey,
-        modelId,
-        signal
-      );
-
-      batchPolished.forEach((txt, id) => {
-        polishedMap.set(id, normalizeSoraniSubtitleText(txt));
-      });
-
-      stage3Done++;
-      const stage3Pct = 66 + Math.round((stage3Done / stage3Batches.length) * 28); // 66% -> 94%
-
-      const partialPolished: SubtitleCue[] = rawCues.map((cue) => ({
-        ...cue,
-        translatedText: polishedMap.get(cue.id) ?? '',
-      }));
-
-      onStageUpdate?.({
-        stage: 'proofread',
-        percent: stage3Pct,
-        stageLabel: 'قۆناغی ٣/٤: پێداچوونەوەی ڕێزمان و ڕەوانبێژیی سۆرانی (AI Proofreader)...',
-        detail: `وردبینیی بەشی ${stage3Done} لە ${stage3Batches.length}`,
-        partialCues: partialPolished,
-      });
-    }
-  }
-
-  await Promise.all(
-    Array.from({ length: Math.min(CONCURRENT_BATCHES, stage3Batches.length) }, () =>
-      stage3Worker()
-    )
-  );
-
-  // ============================================================================
-  // STAGE 4 — Deterministic Code-Level Post-Processing & 1:1 Validation
-  // ============================================================================
   throwIfAborted(signal);
   onStageUpdate?.({
     stage: 'post-process',
-    percent: 97,
-    stageLabel: 'قۆناغی ٤/٤: پاکسازیی یونیکۆدی سۆرانی و پشکنینی ١-بۆ-١ی کاتەکان...',
+    percent: 98,
+    stageLabel: 'پاکسازیی یونیکۆدی سۆرانی و پشکنینی ١:١ی کاتەکان...',
   });
 
-  const finalValidatedCues = postProcessAndValidateOneToOne(rawCues, polishedMap);
+  const finalValidatedCues = postProcessAndValidateOneToOne(rawCues, translationMap);
 
   onStageUpdate?.({
     stage: 'post-process',
     percent: 100,
-    stageLabel: 'قۆناغی ٤/٤: سەرجەم دێڕەکان بە وردیی ١٠٠٪ پەسەند کران',
+    stageLabel: 'وەرگێڕان بە سەرکەوتوویی تەواو بوو',
     partialCues: finalValidatedCues,
   });
 
@@ -349,268 +275,226 @@ export async function translateCuesToKurdishSorani(
 }
 
 /**
- * Stage 1 implementation: Analyzes transcript sample + title to produce `contextBrief`.
+ * Translates a batch of lines at `temperature: 0.15` and enforces strict 1:1 ID matching.
+ * If Gemini omits or shifts any IDs, keeps all valid IDs and surgically retries ONLY the missing IDs!
  */
-async function extractVideoContextBrief(
-  rawCues: RawCue[],
-  apiKey: string,
-  modelId: string,
-  videoTitle?: string,
-  signal?: AbortSignal
-): Promise<VideoContextBrief> {
-  // Sample evenly up to 320 lines if the video is feature-length, or pass entire transcript if <= 320 lines
-  let sampleCues = rawCues;
-  if (rawCues.length > 320) {
-    const step = rawCues.length / 320;
-    sampleCues = [];
-    for (let i = 0; i < 320; i++) {
-      sampleCues.push(rawCues[Math.min(rawCues.length - 1, Math.floor(i * step))]);
-    }
-  }
-
-  const transcriptPreview = sampleCues.map((c) => c.originalText).join('\n');
-
-  const prompt = `Analyze this video transcript${
-    videoTitle ? ` (Title: "${videoTitle}")` : ''
-  } before it is transcreated into Central Kurdish (Sorani).
-
-Extract a concise JSON contextBrief containing:
-- "genre": specific genre (e.g., "vlog", "comedy", "documentary", "tech review", "drama", "podcast", "music / song lyrics", "news", "educational")
-- "tone": emotional & delivery tone (e.g., "casual & witty", "sarcastic & playful", "emotional & poetic", "formal & authoritative", "energetic & conversational")
-- "register": target Kurdish Sorani register — specify clearly whether to use "everyday spoken Sorani (زمانی قسەکردنی ڕۆژانەی سۆرانی)" or "eloquent standard Sorani (کوردیی سۆرانیی ستاندارد و ڕەوان)"
-- "glossary": up to 25 recurring proper nouns, character/speaker names, technical/brand terms, or recurring catchphrases with their exact consistent representation in Sorani subtitles (keep global tech/brand terms like iPhone, React, API, YouTube, AI in Latin script; give consistent Kurdish Sorani spellings or idiomatic equivalents for recurring names/phrases).
-
-TRANSCRIPT:
-${transcriptPreview}`;
-
-  try {
-    const rawText = await callGeminiJsonEndpoint({
-      systemPrompt:
-        'You are an audiovisual linguistic analyst preparing a context brief and glossary for a Sorani Kurdish subtitle transcreation pipeline.',
-      userText: prompt,
-      temperature: 0.2,
-      responseSchema: CONTEXT_BRIEF_SCHEMA,
-      apiKey,
-      modelId,
-      signal,
-    });
-
-    const parsed = JSON.parse(rawText) as Partial<VideoContextBrief>;
-    return {
-      genre: typeof parsed.genre === 'string' && parsed.genre.trim() ? parsed.genre.trim() : 'general video',
-      tone: typeof parsed.tone === 'string' && parsed.tone.trim() ? parsed.tone.trim() : 'natural & engaging',
-      register:
-        typeof parsed.register === 'string' && parsed.register.trim()
-          ? parsed.register.trim()
-          : 'natural everyday spoken Sorani',
-      glossary: Array.isArray(parsed.glossary)
-        ? parsed.glossary
-            .filter(
-              (g): g is { source: string; kurdish: string } =>
-                Boolean(g && typeof g.source === 'string' && typeof g.kurdish === 'string')
-            )
-            .slice(0, 30)
-        : [],
-    };
-  } catch (err) {
-    if (signal?.aborted || err instanceof NonRetryableGeminiError) {
-      throw err;
-    }
-    // Graceful default brief on transient network hiccup so pipeline remains resilient
-    return {
-      genre: 'general audiovisual',
-      tone: 'natural, expressive',
-      register: 'natural idiomatic Sorani Kurdish matching speaker tone',
-      glossary: [],
-    };
-  }
-}
-
-/**
- * Stage 2 batch worker with strict 1:1 ID validation & recursive half-split fallback.
- */
-async function transcreateBatchWithValidation(
+async function translateBatchWithSurgicalRetry(
   targetLines: IndexedLine[],
   contextLines: IndexedLine[],
   systemPrompt: string,
   apiKey: string,
-  modelId: string,
+  requestedModelId: string,
   signal?: AbortSignal
 ): Promise<Map<number, string>> {
+  const collected = new Map<number, string>();
+  const lineById = new Map<number, IndexedLine>();
+  const indexById = new Map<number, number>();
+
+  targetLines.forEach((line, idx) => {
+    lineById.set(line.id, line);
+    indexById.set(line.id, idx);
+  });
+
   const maxAttempts = 4;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     throwIfAborted(signal);
 
+    const missingLines = targetLines.filter((line) => !collected.has(line.id));
+    if (missingLines.length === 0) {
+      return collected;
+    }
+
+    // Build tight read-only context for the request
+    let reqContext = contextLines;
+    if (attempt > 1 && missingLines.length < targetLines.length) {
+      // Surgical retry of only the missing IDs: attach up to 2 preceding lines as read-only context
+      const firstMissingIdx = indexById.get(missingLines[0].id) ?? 0;
+      if (firstMissingIdx > 0) {
+        reqContext = targetLines.slice(Math.max(0, firstMissingIdx - 2), firstMissingIdx);
+      }
+    }
+
     try {
       const payload =
-        contextLines.length > 0
+        reqContext.length > 0
           ? {
               instruction:
-                'Transcreate ONLY "items_to_transcreate" into natural Central Kurdish (Sorani). Use "previous_context" strictly as read-only continuity context—DO NOT return any IDs from previous_context.',
-              previous_context: contextLines,
-              items_to_transcreate: targetLines,
+                'Translate ONLY "items_to_translate" into Central Kurdish (Sorani) with exact 1:1 matching IDs. Use "previous_context" strictly as read-only context and DO NOT return any IDs from previous_context.',
+              previous_context: reqContext,
+              items_to_translate: missingLines,
             }
           : {
               instruction:
-                'Transcreate every item in "items_to_transcreate" into natural Central Kurdish (Sorani) with exact 1:1 matching IDs.',
-              items_to_transcreate: targetLines,
+                'Translate every object in "items_to_translate" into Central Kurdish (Sorani) with exact 1:1 matching IDs in the exact same order.',
+              items_to_translate: missingLines,
             };
 
       const rawJson = await callGeminiJsonEndpoint({
         systemPrompt,
         userText: JSON.stringify(payload),
-        temperature: 0.3, // Exact Stage 2 temperature required by spec
+        temperature: TRANSLATION_TEMPERATURE,
         responseSchema: LINE_ARRAY_SCHEMA,
         apiKey,
-        modelId,
+        requestedModelId,
         signal,
       });
 
       const parsed = JSON.parse(rawJson);
       if (Array.isArray(parsed)) {
-        const validated = validateStrictOneToOneIds(targetLines, parsed as IndexedLine[]);
-        if (validated) {
-          return validated;
+        const requestedIds = new Set(missingLines.map((l) => l.id));
+        for (const item of parsed as IndexedLine[]) {
+          if (
+            item &&
+            typeof item.id === 'number' &&
+            requestedIds.has(item.id) &&
+            !collected.has(item.id) &&
+            typeof item.text === 'string' &&
+            item.text.trim()
+          ) {
+            collected.set(item.id, item.text.trim());
+          }
         }
       }
 
-      if (attempt >= 2 && targetLines.length > 8) {
-        const mid = Math.ceil(targetLines.length / 2);
-        const firstHalf = targetLines.slice(0, mid);
-        const secondHalf = targetLines.slice(mid);
-        const secondContext = firstHalf.slice(
-          Math.max(0, firstHalf.length - CONTEXT_OVERLAP_LINES)
-        );
+      if (collected.size === targetLines.length) {
+        return collected;
+      }
+
+      // If a full large batch failed completely (0 collected) on attempt >= 2, split remaining lines in half in parallel
+      const remaining = targetLines.filter((l) => !collected.has(l.id));
+      if (attempt >= 2 && remaining.length > 12) {
+        const mid = Math.ceil(remaining.length / 2);
+        const halfA = remaining.slice(0, mid);
+        const halfB = remaining.slice(mid);
+        const ctxB = halfA.slice(Math.max(0, halfA.length - 2));
 
         const [mapA, mapB] = await Promise.all([
-          transcreateBatchWithValidation(
-            firstHalf,
-            contextLines,
+          translateBatchWithSurgicalRetry(
+            halfA,
+            reqContext,
             systemPrompt,
             apiKey,
-            modelId,
+            requestedModelId,
             signal
           ),
-          transcreateBatchWithValidation(
-            secondHalf,
-            secondContext,
+          translateBatchWithSurgicalRetry(
+            halfB,
+            ctxB,
             systemPrompt,
             apiKey,
-            modelId,
+            requestedModelId,
             signal
           ),
         ]);
-        const merged = new Map<number, string>(mapA);
-        mapB.forEach((v, k) => merged.set(k, v));
-        return merged;
-      }
-    } catch (err) {
-      if (signal?.aborted) throw err;
-      if (err instanceof NonRetryableGeminiError || attempt === maxAttempts) {
-        throw err;
-      }
-      await sleepWithAbort(1500 * Math.pow(2, attempt - 1) + Math.random() * 500, signal);
-      continue;
-    }
-
-    await sleepWithAbort(900 * attempt, signal);
-  }
-
-  throw new Error('پشتڕاستکردنەوەی هاوتابوونی ١-بۆ-١ لە قۆناغی داڕشتنەوەدا سەرکەوتوو نەبوو.');
-}
-
-/**
- * Stage 3 AI Proofreader batch worker (temperature: 0.1) with strict 1:1 ID validation.
- */
-async function proofreadBatchWithValidation(
-  batch: ProofreadInputLine[],
-  systemPrompt: string,
-  apiKey: string,
-  modelId: string,
-  signal?: AbortSignal
-): Promise<Map<number, string>> {
-  const expectedAsIndexed: IndexedLine[] = batch.map((b) => ({
-    id: b.id,
-    text: b.kurdish,
-  }));
-  const maxAttempts = 3;
-
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    throwIfAborted(signal);
-
-    try {
-      const rawJson = await callGeminiJsonEndpoint({
-        systemPrompt,
-        userText: JSON.stringify({
-          instruction:
-            'Proofread and polish each Kurdish Sorani subtitle against its original line. Return ONLY [{ "id": number, "text": string }] matching every input ID 1:1.',
-          items_to_proofread: batch,
-        }),
-        temperature: 0.1, // Exact Stage 3 temperature required by spec
-        responseSchema: LINE_ARRAY_SCHEMA,
-        apiKey,
-        modelId,
-        signal,
-      });
-
-      const parsed = JSON.parse(rawJson);
-      if (Array.isArray(parsed)) {
-        const validated = validateStrictOneToOneIds(
-          expectedAsIndexed,
-          parsed as IndexedLine[]
-        );
-        if (validated) {
-          return validated;
+        mapA.forEach((v, k) => collected.set(k, v));
+        mapB.forEach((v, k) => collected.set(k, v));
+        if (collected.size === targetLines.length) {
+          return collected;
         }
-      }
-
-      if (attempt >= 2 && batch.length > 10) {
-        const mid = Math.ceil(batch.length / 2);
-        const [mapA, mapB] = await Promise.all([
-          proofreadBatchWithValidation(
-            batch.slice(0, mid),
-            systemPrompt,
-            apiKey,
-            modelId,
-            signal
-          ),
-          proofreadBatchWithValidation(
-            batch.slice(mid),
-            systemPrompt,
-            apiKey,
-            modelId,
-            signal
-          ),
-        ]);
-        const combined = new Map<number, string>(mapA);
-        mapB.forEach((v, k) => combined.set(k, v));
-        return combined;
       }
     } catch (err) {
       if (signal?.aborted || err instanceof NonRetryableGeminiError) {
         throw err;
       }
       if (attempt === maxAttempts) {
-        // Fallback safely to validated Stage 2 transcreation draft rather than losing the translation on transient 429/5xx
-        const fallback = new Map<number, string>();
-        for (const item of batch) {
-          fallback.set(item.id, item.kurdish);
-        }
-        return fallback;
+        throw err;
       }
-      await sleepWithAbort(1400 * Math.pow(2, attempt - 1) + Math.random() * 400, signal);
+      await sleepWithAbort(1200 * Math.pow(2, attempt - 1) + Math.random() * 400, signal);
       continue;
     }
 
-    await sleepWithAbort(800 * attempt, signal);
+    await sleepWithAbort(500 * attempt, signal);
   }
 
-  const fallback = new Map<number, string>();
-  for (const item of batch) {
-    fallback.set(item.id, item.kurdish);
+  throw new Error(
+    `نەتوانرا هاوتابوونی تەواوی ١:١ بۆ هەموو دێڕەکان تەواو بکرێت (${collected.size}/${targetLines.length}).`
+  );
+}
+
+/**
+ * Ultra-fast lightweight context pre-pass (only called for longer videos >= 60 lines).
+ * Samples max ~100 lines and uses a tight timeout so it finishes in ~1s without delaying translation.
+ */
+async function extractLightweightContextBrief(
+  rawCues: RawCue[],
+  apiKey: string,
+  requestedModelId: string,
+  videoTitle?: string,
+  signal?: AbortSignal
+): Promise<VideoContextBrief> {
+  const maxSample = 100;
+  let sampleCues = rawCues;
+  if (rawCues.length > maxSample) {
+    const step = rawCues.length / maxSample;
+    sampleCues = [];
+    for (let i = 0; i < maxSample; i++) {
+      sampleCues.push(rawCues[Math.min(rawCues.length - 1, Math.floor(i * step))]);
+    }
   }
-  return fallback;
+
+  const sampleText = sampleCues.map((c) => c.originalText).join('\n').slice(0, 6500);
+  const prompt = `Identify brief context for translating this video${
+    videoTitle ? ` ("${videoTitle}")` : ''
+  } into Sorani Kurdish subtitles.
+Keep proper nouns, brand names, software, and modern tech/internet terms (e.g., YouTube, AI, API, iPhone, React, Link, App) untranslated in English in the glossary.
+Limit glossary to at most 12 key recurring names/terms.
+
+SAMPLE:
+${sampleText}`;
+
+  try {
+    const rawText = await callGeminiJsonEndpoint({
+      systemPrompt:
+        'Return a compact JSON brief (genre, tone, register, and max 12 glossary items). Be concise.',
+      userText: prompt,
+      temperature: 0.1,
+      responseSchema: LIGHTWEIGHT_CONTEXT_SCHEMA,
+      apiKey,
+      requestedModelId,
+      signal,
+    });
+
+    const parsed = JSON.parse(rawText) as Partial<VideoContextBrief>;
+    return {
+      genre: typeof parsed.genre === 'string' && parsed.genre.trim() ? parsed.genre.trim() : 'general',
+      tone: typeof parsed.tone === 'string' && parsed.tone.trim() ? parsed.tone.trim() : 'natural',
+      register:
+        typeof parsed.register === 'string' && parsed.register.trim()
+          ? parsed.register.trim()
+          : 'natural Sorani',
+      glossary: Array.isArray(parsed.glossary)
+        ? parsed.glossary
+            .filter(
+              (g): g is { source: string; kurdish: string } =>
+                Boolean(g && typeof g.source === 'string' && typeof g.kurdish === 'string')
+            )
+            .slice(0, 15)
+        : [],
+    };
+  } catch (err) {
+    if (signal?.aborted || err instanceof NonRetryableGeminiError) {
+      throw err;
+    }
+    return {
+      genre: 'general',
+      tone: 'natural speaker tone',
+      register: 'natural Sorani Kurdish',
+      glossary: [],
+    };
+  }
+}
+
+function formatContextBriefString(brief: VideoContextBrief, videoTitle?: string): string {
+  const parts: string[] = [];
+  if (videoTitle) parts.push(`Title: "${videoTitle}"`);
+  parts.push(`Genre: ${brief.genre}, Tone: ${brief.tone}, Register: ${brief.register}`);
+  if (brief.glossary.length > 0) {
+    parts.push(
+      `Consistent Terms: ${brief.glossary.map((g) => `${g.source} -> ${g.kurdish}`).join(', ')}`
+    );
+  }
+  return parts.join(' | ');
 }
 
 class NonRetryableGeminiError extends Error {}
@@ -621,7 +505,7 @@ async function callGeminiJsonEndpoint(params: {
   temperature: number;
   responseSchema: Record<string, unknown>;
   apiKey: string;
-  modelId: string;
+  requestedModelId: string;
   signal?: AbortSignal;
 }): Promise<string> {
   const {
@@ -630,12 +514,13 @@ async function callGeminiJsonEndpoint(params: {
     temperature,
     responseSchema,
     apiKey,
-    modelId,
+    requestedModelId,
     signal,
   } = params;
 
+  const activeModel = getActiveGeminiModelId(requestedModelId, apiKey);
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-    modelId
+    activeModel
   )}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
   const res = await fetch(endpoint, {
@@ -669,15 +554,15 @@ async function callGeminiJsonEndpoint(params: {
       );
     }
     if (res.status === 404) {
-      const autoFallbackModel = await resolveFallbackGeminiModelOn404(modelId, apiKey);
-      if (autoFallbackModel && autoFallbackModel !== modelId) {
+      const autoFallbackModel = await resolveFallbackGeminiModelOn404(requestedModelId, apiKey);
+      if (autoFallbackModel && autoFallbackModel !== activeModel) {
         return callGeminiJsonEndpoint({
           ...params,
-          modelId: autoFallbackModel,
+          requestedModelId: autoFallbackModel,
         });
       }
       throw new NonRetryableGeminiError(
-        `مۆدێلی "${modelId}" لە Google Gemini نەدۆزرایەوە (404). تکایە لە ڕێکخستنەکان ناوی مۆدێلەکە بپشکنە.`
+        `مۆدێلی "${activeModel}" لە Google Gemini نەدۆزرایەوە (404). تکایە لە ڕێکخستنەکان ناوی مۆدێلەکە بپشکنە.`
       );
     }
     if (res.status === 401 || res.status === 403) {
@@ -700,42 +585,6 @@ async function callGeminiJsonEndpoint(params: {
   }
 
   return rawJsonText;
-}
-
-function validateStrictOneToOneIds(
-  expected: IndexedLine[],
-  received: IndexedLine[]
-): Map<number, string> | null {
-  const expectedIds = new Set(expected.map((item) => item.id));
-  const resultMap = new Map<number, string>();
-
-  for (const item of received) {
-    if (!item || typeof item.id !== 'number' || typeof item.text !== 'string') {
-      continue;
-    }
-    if (!expectedIds.has(item.id)) {
-      continue;
-    }
-    const cleaned = item.text.trim();
-    if (!cleaned) {
-      return null;
-    }
-    if (resultMap.has(item.id)) {
-      return null;
-    }
-    resultMap.set(item.id, cleaned);
-  }
-
-  if (resultMap.size !== expected.length) {
-    return null;
-  }
-  for (const reqItem of expected) {
-    if (!resultMap.has(reqItem.id)) {
-      return null;
-    }
-  }
-
-  return resultMap;
 }
 
 async function readGeminiError(res: Response): Promise<string> {

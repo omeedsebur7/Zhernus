@@ -98,7 +98,7 @@ export async function onRequest(context) {
       });
     }
 
-    const normalizedCues = normalizeAndSplitCues(rawCues);
+    const normalizedCues = normalizeAndSplitCues(rawCues, Boolean(chosenTrack.isAuto));
 
     return jsonResponse({
       ok: true,
@@ -740,7 +740,27 @@ function decodeHtmlEntities(str) {
     .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(parseInt(dec, 10)));
 }
 
-function normalizeAndSplitCues(rawCues) {
+function normalizeAndSplitCues(rawCues, isAuto = false) {
+  // For official / manual captions (!isAuto), preserve original cues and timestamps 100% verbatim!
+  if (!isAuto) {
+    return rawCues
+      .filter(
+        (c) =>
+          c.originalText &&
+          c.originalText.trim() &&
+          typeof c.start === 'number' &&
+          typeof c.end === 'number' &&
+          !Number.isNaN(c.start) &&
+          !Number.isNaN(c.end)
+      )
+      .map((c, index) => ({
+        id: index + 1,
+        start: c.start,
+        end: c.end,
+        originalText: c.originalText.trim(),
+      }));
+  }
+
   const sorted = [...rawCues]
     .filter((c) => c.originalText && typeof c.start === 'number' && !Number.isNaN(c.start))
     .sort((a, b) => a.start - b.start);

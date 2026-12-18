@@ -137,7 +137,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             <div>
               <label className="mb-1.5 block text-xs font-medium text-slate-300">
-                کلیلی Google Gemini API (بۆ وەرگێڕانی ٤-قۆناغیی کوردیی سۆرانی)
+                کلیلی Google Gemini API (بۆ وەرگێڕانی خێرا و وردی کوردیی سۆرانی)
               </label>
               <input
                 type={showKeys ? 'text' : 'password'}

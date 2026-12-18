@@ -127,9 +127,9 @@ export async function runYouTubeSubtitlePipeline(params: {
         sourceLanguage = capData.language || 'auto';
         onProgress({
           stage: 'yt-captions',
-          percent: 34,
+          percent: 38,
           stageLabel: 'ژێرنووسی ئەسڵیی یوتیوب بە خێرایی وەرگیرا',
-          detail: `${rawCues.length} دێڕ ئامادەیە بۆ بزوێنەری ٤-قۆناغیی سۆرانی`,
+          detail: `${rawCues.length} دێڕ ئامادەیە بۆ وەرگێڕان`,
         });
       }
     }
@@ -280,7 +280,7 @@ export async function runYouTubeSubtitlePipeline(params: {
   onProgress({
     stage: 'completed',
     percent: 100,
-    stageLabel: `وەرگێڕان و وردبینیی ٤-قۆناغی تەواو بوو (${translatedCues.length} دێڕ)`,
+    stageLabel: `وەرگێڕان بە سەرکەوتوویی تەواو بوو (${translatedCues.length} دێڕ)`,
   });
 
   return { record, fromCache: false };
@@ -408,7 +408,7 @@ export async function runLocalFileSubtitlePipeline(params: {
   onProgress({
     stage: 'completed',
     percent: 100,
-    stageLabel: `وەرگێڕان و وردبینیی ٤-قۆناغی تەواو بوو (${translatedCues.length} دێڕ)`,
+    stageLabel: `وەرگێڕان بە سەرکەوتوویی تەواو بوو (${translatedCues.length} دێڕ)`,
   });
 
   return { record, fromCache: false };

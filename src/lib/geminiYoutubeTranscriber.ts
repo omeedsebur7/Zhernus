@@ -1,5 +1,8 @@
 import type { RawCue } from '../types';
-import { resolveFallbackGeminiModelOn404 } from './geminiModelResolver';
+import {
+  getActiveGeminiModelId,
+  resolveFallbackGeminiModelOn404,
+} from './geminiModelResolver';
 import { DEFAULT_GEMINI_MODEL } from './storage';
 
 interface GeminiTimedSegmentResponse {
@@ -214,8 +217,9 @@ async function transcribeSingleYouTubeWindow(params: {
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     throwIfAborted(signal);
 
+    const activeModel = getActiveGeminiModelId(modelId, apiKey);
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-      modelId
+      activeModel
     )}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
     const promptText = `Transcribe all spoken dialogue or sung lyrics in this YouTube video segment from ${formatClock(
@@ -269,14 +273,14 @@ async function transcribeSingleYouTubeWindow(params: {
       }
       if (res.status === 404) {
         const autoFallbackModel = await resolveFallbackGeminiModelOn404(modelId, apiKey);
-        if (autoFallbackModel && autoFallbackModel !== modelId) {
+        if (autoFallbackModel && autoFallbackModel !== activeModel) {
           return transcribeSingleYouTubeWindow({
             ...params,
             modelId: autoFallbackModel,
           });
         }
         throw new Error(
-          `مۆدێلی "${modelId}" لە Gemini نەدۆزرایەوە (404). تکایە لە ڕێکخستنەکان ناوی مۆدێلەکە بپشکنە.`
+          `مۆدێلی "${activeModel}" لە Gemini نەدۆزرایەوە (404). تکایە لە ڕێکخستنەکان ناوی مۆدێلەکە بپشکنە.`
         );
       }
       if (res.status === 400 && /API_KEY_INVALID|API key not valid/i.test(errMsg)) {
