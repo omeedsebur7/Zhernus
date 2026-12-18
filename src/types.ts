@@ -9,6 +9,18 @@ export interface SubtitleCue extends RawCue {
   translatedText: string;
 }
 
+export interface GlossaryEntry {
+  source: string;
+  kurdish: string;
+}
+
+export interface VideoContextBrief {
+  genre: string;
+  tone: string;
+  register: string;
+  glossary: GlossaryEntry[];
+}
+
 export interface SubtitleStyle {
   fontSize: number;      // px (14 - 42)
   textColor: string;     // hex color
@@ -31,6 +43,10 @@ export type PipelineStage =
   | 'yt-audio-fetch'
   | 'audio-extract'
   | 'whisper-stt'
+  | 'context-brief'
+  | 'transcreate'
+  | 'proofread'
+  | 'post-process'
   | 'gemini-translate'
   | 'completed'
   | 'error';
@@ -73,6 +89,7 @@ export interface HistoryRecord {
   youtubeUrl?: string;
   fileMeta?: LocalFileMeta;
   cues: SubtitleCue[];
+  contextBrief?: VideoContextBrief;
   sourceLanguage?: string;
   modelUsed: string;
   createdAt: number;

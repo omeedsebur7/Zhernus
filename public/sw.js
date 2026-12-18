@@ -1,11 +1,14 @@
-const CACHE_NAME = 'zhernus-shell-v1';
+const CACHE_NAME = 'zhernus-shell-v2';
 const PRECACHE_ASSETS = [
   '/',
   '/index.html',
   '/manifest.json',
   '/favicon.svg',
+  '/favicon.ico',
   '/icon-192.png',
   '/icon-512.png',
+  '/icon-maskable-192.png',
+  '/icon-maskable-512.png',
   '/apple-touch-icon.png',
 ];
 

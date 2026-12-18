@@ -1,4 +1,8 @@
 import React from 'react';
+import {
+  normalizeSoraniSubtitleText,
+  stripLeadingDirectionalMarks,
+} from './soraniPostProcessor';
 
 export interface BidiToken {
   dir: 'rtl' | 'ltr';
@@ -18,9 +22,10 @@ const TRAILING_SENTENCE_PUNCT = /[.,?!:;،؛؟]+$/;
 /**
  * Splits a single line of mixed Kurdish (Sorani) + Latin/numbers into directional runs,
  * keeping sentence-ending punctuation & unbalanced outer parentheses in the RTL flow
- * so punctuation (?, !, ., ،) never jumps to the wrong side of the line.
+ * so punctuation (?, !, ., ،, ؟) never jumps to the wrong side of the line.
  */
-export function tokenizeBidiLine(line: string): BidiToken[] {
+export function tokenizeBidiLine(rawLine: string): BidiToken[] {
+  const line = stripLeadingDirectionalMarks(rawLine);
   if (!line) return [];
 
   const tokens: BidiToken[] = [];
@@ -58,7 +63,6 @@ export function tokenizeBidiLine(line: string): BidiToken[] {
     tokens.push({ dir: 'ltr', text: rawLtr });
 
     lastIndex = matchStart + rawLtr.length;
-    // Rewind regex cursor if we peeled trailing punctuation back into RTL flow
     if (trailingBackToRtl.length > 0) {
       LTR_PHRASE_REGEX.lastIndex = lastIndex;
     }
@@ -80,11 +84,12 @@ function countChar(str: string, ch: string): number {
 }
 
 /**
- * Renders Kurdish Sorani subtitle text with automatic LTR BiDi isolation spans
- * for Latin terms, brand names, URLs, and numbers.
+ * Renders Kurdish Sorani subtitle text with pure Sorani Unicode normalization,
+ * leading RLM (\u200F), and automatic LTR BiDi isolation spans for Latin terms and numbers.
  */
 export function renderKurdishBidiText(text: string): React.ReactNode {
-  const lines = text.split('\n');
+  const normalized = normalizeSoraniSubtitleText(text);
+  const lines = normalized.split('\n');
 
   return lines.map((line, lineIdx) => {
     const tokens = tokenizeBidiLine(line);
@@ -95,6 +100,7 @@ export function renderKurdishBidiText(text: string): React.ReactNode {
         style={{ unicodeBidi: 'isolate' }}
         className="leading-relaxed"
       >
+        {'\u200F'}
         {tokens.map((tok, tokIdx) =>
           tok.dir === 'ltr' ? (
             <span
@@ -115,21 +121,24 @@ export function renderKurdishBidiText(text: string): React.ReactNode {
 
 /**
  * Formats Kurdish text for .srt / .vtt subtitle export:
- * - Starts every Kurdish line with RLM (\u200F)
+ * - Normalizes Arabic glyphs (ك -> ک, ي -> ی, ى -> ی) to pure Sorani Unicode
+ * - Prepends RLM (\u200F) to every Kurdish line
  * - Wraps every mixed Latin / numeric segment in Unicode LRI...PDI (\u2066 ... \u2069)
- * so external players (VLC, MX Player, mpv, IINA) display mixed RTL/LTR without corruption.
+ * so external players (VLC, MX Player, mpv, IINA) and mobile web players display mixed RTL/LTR cleanly.
  */
 export function formatKurdishBidiForExport(text: string): string {
   const RLM = '\u200F';
   const LRI = '\u2066';
   const PDI = '\u2069';
 
-  return text
+  const normalized = normalizeSoraniSubtitleText(text);
+
+  return normalized
     .split('\n')
     .map((line) => {
-      const trimmed = line.trim();
-      if (!trimmed) return '';
-      const tokens = tokenizeBidiLine(trimmed);
+      const cleanLine = stripLeadingDirectionalMarks(line).trim();
+      if (!cleanLine) return '';
+      const tokens = tokenizeBidiLine(cleanLine);
       const formatted = tokens
         .map((t) => (t.dir === 'ltr' ? `${LRI}${t.text}${PDI}` : t.text))
         .join('');

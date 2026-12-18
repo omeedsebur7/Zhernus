@@ -144,12 +144,7 @@ export const BelowPlayerControls: React.FC<BelowPlayerControlsProps> = ({
       : `${syncOffsetSec.toFixed(1)}s`;
 
   return (
-    <section
-      className="space-y-4"
-      style={{
-        paddingBottom: 'max(1rem, env(safe-area-inset-bottom))',
-      }}
-    >
+    <section className="space-y-4">
       {/* Primary Action Bar: Export (.SRT / .VTT), Sync Offset (-0.5s / +0.5s), Dual-Language Toggle */}
       <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-slate-800/80 bg-cinema-900/90 p-3 shadow-md sm:p-4">
         <div className="flex items-center gap-2">

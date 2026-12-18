@@ -19,10 +19,6 @@ export interface PipelineResult {
   fromCache: boolean;
 }
 
-/**
- * Fetches exact YouTube video title directly via YouTube's official CORS-enabled oEmbed API
- * so titles are ALWAYS human-readable even before full pipeline completes.
- */
 export async function fetchYouTubeOembedTitleClient(videoId: string): Promise<string> {
   try {
     const url = `https://www.youtube.com/oembed?url=${encodeURIComponent(
@@ -38,14 +34,13 @@ export async function fetchYouTubeOembedTitleClient(videoId: string): Promise<st
 }
 
 /**
- * Unstoppable 3-Layer YouTube Subtitle Pipeline:
- * 0. IndexedDB instant cache check ($0 cost)
- * 1. Stage 1A: Fast (<1s) YouTube Captions via /api/yt-captions
- *    Stage 1B (Zero-Restriction Primary Fallback): Direct Google Gemini First-Party YouTube Multimodal Engine
- *             (Immune to YouTube datacenter IP blocks, bot checks, PO tokens, and captionless music/lyric videos!)
- *    Stage 1C (Secondary Fallback for unlisted streams): /api/yt-fallback audio stream -> Web Audio 16kHz WAV -> Groq Whisper
- * 2. Stage 2: Timestamp-Locked Gemini Central Kurdish (Sorani) translation
- * 3. Save to IndexedDB History
+ * Unstoppable YouTube Subtitle Pipeline + 4-Stage Sorani Kurdish Transcreation Engine:
+ * - Audio/Caption Acquisition (Fast YouTube Captions -> First-Party Gemini Video STT -> Fallback Audio Whisper)
+ * - 4-Stage Sorani Transcreation:
+ *   1. Context & Tone Extraction (genre, tone, register, glossary)
+ *   2. Batched Transcreation with 4-line overlap (temp 0.3)
+ *   3. AI Proofreader Pass (temp 0.1)
+ *   4. Deterministic Pure Sorani Unicode + \u200F RLM + 1:1 Timestamp Lock Validation
  */
 export async function runYouTubeSubtitlePipeline(params: {
   videoId: string;
@@ -93,7 +88,6 @@ export async function runYouTubeSubtitlePipeline(params: {
     throw new Error('تکایە سەرەتا کلیلی Gemini API لە دوگمەی ڕێکخستنەکان (⚙️) داخڵ بکە.');
   }
 
-  // Kick off client-side oEmbed title lookup immediately in parallel
   const clientTitlePromise = fetchYouTubeOembedTitleClient(videoId).then((t) => {
     if (t) onTitleResolved?.(t);
     return t;
@@ -101,8 +95,8 @@ export async function runYouTubeSubtitlePipeline(params: {
 
   onProgress({
     stage: 'yt-captions',
-    percent: 8,
-    stageLabel: 'قۆناغی ١: پشکنینی ژێرنووسی یوتیوب...',
+    percent: 6,
+    stageLabel: 'وەرگرتنی دەق و کاتەکانی ڤیدیۆی یوتیوب...',
   });
 
   let rawCues: RawCue[] = [];
@@ -110,7 +104,7 @@ export async function runYouTubeSubtitlePipeline(params: {
   let durationSec = 0;
   let sourceLanguage = 'auto';
 
-  // Stage 1A: Fast Caption Check via Cloudflare Pages Function
+  // Acquisition A: Fast YouTube Captions
   try {
     const capRes = await fetch(`/api/yt-captions?v=${encodeURIComponent(videoId)}`, { signal });
     const contentType = capRes.headers.get('content-type') || '';
@@ -123,23 +117,27 @@ export async function runYouTubeSubtitlePipeline(params: {
       if (capData?.durationSec) {
         durationSec = Number(capData.durationSec);
       }
-      if (capData?.ok && capData?.hasCaptions && Array.isArray(capData.cues) && capData.cues.length > 0) {
+      if (
+        capData?.ok &&
+        capData?.hasCaptions &&
+        Array.isArray(capData.cues) &&
+        capData.cues.length > 0
+      ) {
         rawCues = capData.cues;
         sourceLanguage = capData.language || 'auto';
         onProgress({
           stage: 'yt-captions',
-          percent: 42,
-          stageLabel: 'ژێرنووسی یوتیوب بە خێرایی وەرگیرا و ڕێکخرا',
-          detail: `${rawCues.length} دێڕ ئامادەیە بۆ وەرگێڕان`,
+          percent: 34,
+          stageLabel: 'ژێرنووسی ئەسڵیی یوتیوب بە خێرایی وەرگیرا',
+          detail: `${rawCues.length} دێڕ ئامادەیە بۆ بزوێنەری ٤-قۆناغیی سۆرانی`,
         });
       }
     }
   } catch (err) {
     if (signal?.aborted) throw err;
-    // Non-fatal: seamlessly continue to Stage 1B (Gemini First-Party YouTube Multimodal)
   }
 
-  // Stage 1B: Direct Google Gemini First-Party YouTube Video Transcription (Zero YouTube Restrictions!)
+  // Acquisition B: First-Party Google Gemini YouTube Multimodal Transcription (Zero YouTube Restrictions)
   if (rawCues.length === 0) {
     try {
       const directResult = await transcribeYouTubeDirectlyWithGemini({
@@ -151,8 +149,8 @@ export async function runYouTubeSubtitlePipeline(params: {
         onProgress: (pct, detail) => {
           onProgress({
             stage: 'whisper-stt',
-            percent: Math.round(12 + pct * 0.40), // 12% -> 52%
-            stageLabel: 'قۆناغی ١: دەرهێنانی ڕاستەوخۆی دەق و کات لە یوتیوب (بێ سنووردارکردن)...',
+            percent: Math.round(10 + pct * 0.28), // 10% -> 38%
+            stageLabel: 'دەرهێنانی ڕاستەوخۆی دەق و کات لە یوتیوب (بێ سنووردارکردن)...',
             detail,
           });
         },
@@ -163,15 +161,14 @@ export async function runYouTubeSubtitlePipeline(params: {
     } catch (geminiYtErr) {
       if (signal?.aborted) throw geminiYtErr;
 
-      // Stage 1C: Secondary fallback via audio stream proxy + Groq Whisper (e.g., for unlisted videos if Groq key is set)
       if (!settings.groqApiKey.trim()) {
         throw geminiYtErr;
       }
 
       onProgress({
         stage: 'yt-audio-fetch',
-        percent: 16,
-        stageLabel: 'قۆناغی ١: هەوڵدانی ڕێگەی جێگرەوەی دەنگ لەگەڵ Groq Whisper...',
+        percent: 14,
+        stageLabel: 'هەوڵدانی ڕێگەی جێگرەوەی دەنگ لەگەڵ Groq Whisper...',
       });
 
       const fbRes = await fetch(`/api/yt-fallback?v=${encodeURIComponent(videoId)}&mode=audio`, {
@@ -204,8 +201,8 @@ export async function runYouTubeSubtitlePipeline(params: {
         (pct, detail) => {
           onProgress({
             stage: 'audio-extract',
-            percent: Math.round(20 + pct * 0.14),
-            stageLabel: 'قۆناغی ١: جیاکردنەوەی دەنگ (16kHz WAV)...',
+            percent: Math.round(16 + pct * 0.10),
+            stageLabel: 'جیاکردنەوەی دەنگ (16kHz WAV)...',
             detail,
           });
         },
@@ -219,8 +216,8 @@ export async function runYouTubeSubtitlePipeline(params: {
         (pct, detail) => {
           onProgress({
             stage: 'whisper-stt',
-            percent: Math.round(34 + pct * 0.20),
-            stageLabel: 'قۆناغی ١: ناسینەوەی دەنگ و کاتەکان (Groq Whisper)...',
+            percent: Math.round(26 + pct * 0.12),
+            stageLabel: 'ناسینەوەی دەنگ و کاتەکان (Groq Whisper)...',
             detail,
           });
         },
@@ -236,24 +233,28 @@ export async function runYouTubeSubtitlePipeline(params: {
     throw new Error('هیچ دەق، گۆرانی یان قسەکردنێک لەم ڤیدیۆیەدا نەدۆزرایەوە.');
   }
 
-  // Stage 2: Timestamp-Locked Kurdish Sorani Translation via Gemini
-  const translateStartPct = 52;
-  const translatedCues = await translateCuesToKurdishSorani(
+  // 4-Stage Sorani Kurdish Transcreation Pipeline (38% -> 99%)
+  const transcreateBasePct = 38;
+  const { cues: translatedCues, contextBrief } = await translateCuesToKurdishSorani(
     rawCues,
     settings.geminiApiKey,
     settings.geminiModelId,
-    (pct, detail, partialCues) => {
+    (update) => {
       onProgress({
-        stage: 'gemini-translate',
-        percent: Math.min(99, Math.round(translateStartPct + pct * ((100 - translateStartPct) / 100))),
-        stageLabel: 'قۆناغی ٢: وەرگێڕانی ورد بۆ کوردیی سۆرانی...',
-        detail,
+        stage: update.stage,
+        percent: Math.min(
+          99,
+          Math.round(transcreateBasePct + update.percent * ((100 - transcreateBasePct) / 100))
+        ),
+        stageLabel: update.stageLabel,
+        detail: update.detail,
       });
-      if (partialCues) {
-        onPartialCues?.(partialCues, title);
+      if (update.partialCues) {
+        onPartialCues?.(update.partialCues, title);
       }
     },
-    signal
+    signal,
+    title
   );
 
   const lastCueEnd = translatedCues[translatedCues.length - 1]?.end || 0;
@@ -265,6 +266,7 @@ export async function runYouTubeSubtitlePipeline(params: {
     youtubeId: videoId,
     youtubeUrl,
     cues: translatedCues,
+    contextBrief,
     sourceLanguage,
     modelUsed: settings.geminiModelId,
     createdAt: now,
@@ -278,14 +280,14 @@ export async function runYouTubeSubtitlePipeline(params: {
   onProgress({
     stage: 'completed',
     percent: 100,
-    stageLabel: `وەرگێڕان بە سەرکەوتوویی تەواو بوو (${translatedCues.length} دێڕ)`,
+    stageLabel: `وەرگێڕان و وردبینیی ٤-قۆناغی تەواو بوو (${translatedCues.length} دێڕ)`,
   });
 
   return { record, fromCache: false };
 }
 
 /**
- * Full 2-Stage Subtitle Pipeline for Local Video Files
+ * Local Video File Pipeline + 4-Stage Sorani Kurdish Transcreation Engine
  */
 export async function runLocalFileSubtitlePipeline(params: {
   file: File;
@@ -334,8 +336,8 @@ export async function runLocalFileSubtitlePipeline(params: {
     (pct, detail) => {
       onProgress({
         stage: 'audio-extract',
-        percent: Math.max(5, Math.round(pct * 0.25)),
-        stageLabel: 'قۆناغی ١: دەرهێنانی دەنگ لەناو وێبگەڕ (16kHz Mono WAV)...',
+        percent: Math.max(5, Math.round(pct * 0.20)), // 5% -> 20%
+        stageLabel: 'دەرهێنانی دەنگ لەناو وێبگەڕ (16kHz Mono WAV)...',
         detail,
       });
     },
@@ -348,8 +350,8 @@ export async function runLocalFileSubtitlePipeline(params: {
     (pct, detail) => {
       onProgress({
         stage: 'whisper-stt',
-        percent: Math.round(25 + pct * 0.30),
-        stageLabel: 'قۆناغی ١: ناسینەوەی قسەکردن و کاتی ورد (Groq Whisper)...',
+        percent: Math.round(20 + pct * 0.22), // 20% -> 42%
+        stageLabel: 'ناسینەوەی قسەکردن و کاتی ورد (Groq Whisper)...',
         detail,
       });
     },
@@ -360,32 +362,39 @@ export async function runLocalFileSubtitlePipeline(params: {
     throw new Error('هیچ دەق یان قسەکردنێک لە دەنگی ئەم ڤیدیۆیەدا نەدۆزرایەوە.');
   }
 
-  const translatedCues = await translateCuesToKurdishSorani(
+  const cleanTitle = file.name.replace(/\.[^/.]+$/, '') || file.name;
+  const transcreateBasePct = 42;
+
+  const { cues: translatedCues, contextBrief } = await translateCuesToKurdishSorani(
     rawCues,
     settings.geminiApiKey,
     settings.geminiModelId,
-    (pct, detail, partialCues) => {
+    (update) => {
       onProgress({
-        stage: 'gemini-translate',
-        percent: Math.min(99, Math.round(55 + pct * 0.45)),
-        stageLabel: 'قۆناغی ٢: وەرگێڕانی ورد بۆ کوردیی سۆرانی...',
-        detail,
+        stage: update.stage,
+        percent: Math.min(
+          99,
+          Math.round(transcreateBasePct + update.percent * ((100 - transcreateBasePct) / 100))
+        ),
+        stageLabel: update.stageLabel,
+        detail: update.detail,
       });
-      if (partialCues) {
-        onPartialCues?.(partialCues);
+      if (update.partialCues) {
+        onPartialCues?.(update.partialCues);
       }
     },
-    signal
+    signal,
+    cleanTitle
   );
 
   const now = Date.now();
-  const cleanTitle = file.name.replace(/\.[^/.]+$/, '') || file.name;
   const record: HistoryRecord = {
     id: cacheId,
     sourceType: 'local',
     title: cleanTitle,
     fileMeta,
     cues: translatedCues,
+    contextBrief,
     sourceLanguage: detectedLanguage,
     modelUsed: settings.geminiModelId,
     createdAt: now,
@@ -399,7 +408,7 @@ export async function runLocalFileSubtitlePipeline(params: {
   onProgress({
     stage: 'completed',
     percent: 100,
-    stageLabel: `وەرگێڕان بە سەرکەوتوویی تەواو بوو (${translatedCues.length} دێڕ)`,
+    stageLabel: `وەرگێڕان و وردبینیی ٤-قۆناغی تەواو بوو (${translatedCues.length} دێڕ)`,
   });
 
   return { record, fromCache: false };

@@ -70,42 +70,50 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 backdrop-blur-sm sm:items-center sm:p-4"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 backdrop-blur-sm sm:items-center"
+      style={{
+        paddingTop: 'calc(12px + env(safe-area-inset-top, 0px))',
+        paddingLeft: 'env(safe-area-inset-left, 0px)',
+        paddingRight: 'env(safe-area-inset-right, 0px)',
+      }}
       onClick={onClose}
     >
-      <div
-        className="max-h-[92dvh] w-full max-w-xl overflow-y-auto rounded-t-2xl border border-slate-800 bg-cinema-900 shadow-2xl sm:rounded-2xl"
+      <form
+        onSubmit={handleSave}
         style={{
-          paddingBottom: 'max(1rem, env(safe-area-inset-bottom))',
+          maxHeight:
+            'calc(100dvh - env(safe-area-inset-top, 0px) - 16px)',
         }}
+        className="flex w-full max-w-xl flex-col overflow-hidden rounded-t-2xl border border-slate-800 bg-cinema-900 shadow-2xl sm:mb-4 sm:rounded-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Modal Header */}
-        <div className="sticky top-0 z-10 flex items-center justify-between border-b border-slate-800 bg-cinema-900/95 px-5 py-4 backdrop-blur">
+        {/* Sticky Modal Header */}
+        <div className="flex shrink-0 items-center justify-between border-b border-slate-800 bg-cinema-900/95 px-5 py-3.5 backdrop-blur">
           <h2 className="text-base font-bold text-white sm:text-lg">
             ڕێکخستنەکانی ژێرنووس و کلیلەکانی API
           </h2>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1.5 text-slate-400 transition hover:bg-cinema-800 hover:text-white"
+            className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 transition hover:bg-cinema-800 hover:text-white"
             aria-label="داخستن"
           >
             <IconClose className="h-5 w-5" />
           </button>
         </div>
 
-        <form onSubmit={handleSave} className="space-y-6 px-5 pt-5">
+        {/* Scrollable Body */}
+        <div className="flex-1 space-y-6 overflow-y-auto overscroll-contain px-5 py-5">
           {/* BYOK API Keys Section */}
           <div className="space-y-4">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <h3 className="text-sm font-bold text-brand-400">
                 کلیلەکانی زیرەکی دەستکرد (تەنها لەناو ئامێرەکەت دەمێننەوە)
               </h3>
               <button
                 type="button"
                 onClick={() => setShowKeys((v) => !v)}
-                className="text-xs font-medium text-slate-400 underline-offset-4 hover:text-slate-200 hover:underline"
+                className="shrink-0 text-xs font-medium text-slate-400 underline-offset-4 hover:text-slate-200 hover:underline"
               >
                 {showKeys ? 'شاردنەوەی کلیلەکان' : 'پیشاندانی کلیلەکان'}
               </button>
@@ -129,7 +137,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             <div>
               <label className="mb-1.5 block text-xs font-medium text-slate-300">
-                کلیلی Google Gemini API (بۆ وەرگێڕانی کوردیی سۆرانی)
+                کلیلی Google Gemini API (بۆ وەرگێڕانی ٤-قۆناغیی کوردیی سۆرانی)
               </label>
               <input
                 type={showKeys ? 'text' : 'password'}
@@ -175,7 +183,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 type="button"
                 onClick={handleTestKeys}
                 disabled={testing}
-                className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-slate-700 bg-cinema-800 px-4 py-2.5 text-sm font-semibold text-slate-100 transition hover:border-brand-500/60 hover:bg-cinema-700 disabled:opacity-50"
+                className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-slate-700 bg-cinema-800 px-4 py-2.5 text-sm font-semibold text-slate-100 transition hover:border-brand-500/60 hover:bg-cinema-700 disabled:opacity-50"
               >
                 <IconRefresh className={`h-4 w-4 text-brand-400 ${testing ? 'animate-spin' : ''}`} />
                 <span>{testing ? 'خەریکی تاقیکردنەوەی کلیلەکانە...' : 'تاقیکردنەوەی کلیلەکان'}</span>
@@ -249,7 +257,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 }}
                 className="rounded-lg px-3 py-1 text-center font-semibold shadow-md"
               >
-                {renderKurdishBidiText('وەرگێڕانی خێرا بە زیرەکی Gemini و React 19!')}
+                {renderKurdishBidiText('وەرگێڕانی ڕەوان بە زیرەکی Gemini و React 19!')}
               </div>
             </div>
 
@@ -327,26 +335,31 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
             </div>
           </div>
+        </div>
 
-          {/* Save / Cancel Footer */}
-          <div className="flex items-center justify-end gap-2.5 border-t border-slate-800 pt-4 pb-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-xl border border-slate-700 px-4 py-2.5 text-sm font-medium text-slate-300 transition hover:bg-cinema-800"
-            >
-              پاشگەزبوونەوە
-            </button>
-            <button
-              type="submit"
-              className="inline-flex items-center gap-1.5 rounded-xl bg-brand-500 px-5 py-2.5 text-sm font-bold text-cinema-950 transition hover:bg-brand-400 active:scale-[0.98]"
-            >
-              <IconCheck className="h-4 w-4" />
-              <span>پاشەکەوتکردن</span>
-            </button>
-          </div>
-        </form>
-      </div>
+        {/* Dedicated Safe-Area-Aware Sticky Footer */}
+        <div
+          className="flex shrink-0 items-center justify-end gap-2.5 border-t border-slate-800 bg-cinema-900/95 px-5 pt-3.5 backdrop-blur"
+          style={{
+            paddingBottom: 'calc(var(--footer-base-pad, 16px) + env(safe-area-inset-bottom, 0px))',
+          }}
+        >
+          <button
+            type="button"
+            onClick={onClose}
+            className="min-h-[42px] rounded-xl border border-slate-700 px-4 py-2.5 text-sm font-medium text-slate-300 transition hover:bg-cinema-800"
+          >
+            پاشگەزبوونەوە
+          </button>
+          <button
+            type="submit"
+            className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-brand-500 px-5 py-2.5 text-sm font-bold text-cinema-950 transition hover:bg-brand-400 active:scale-[0.98]"
+          >
+            <IconCheck className="h-4 w-4" />
+            <span>پاشەکەوتکردن</span>
+          </button>
+        </div>
+      </form>
     </div>
   );
 };

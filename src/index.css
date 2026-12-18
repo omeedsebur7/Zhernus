@@ -3,18 +3,45 @@
 @tailwind utilities;
 
 @layer base {
+  :root {
+    --header-base-pad: 12px;
+    --footer-base-pad: 16px;
+    --side-base-pad: 14px;
+    --sat: env(safe-area-inset-top, 0px);
+    --sab: env(safe-area-inset-bottom, 0px);
+    --sal: env(safe-area-inset-left, 0px);
+    --sar: env(safe-area-inset-right, 0px);
+  }
+
   html {
     font-family: 'Vazirmatn Variable', 'Vazirmatn', system-ui, -apple-system, sans-serif;
     background-color: #070a12;
     color: #f1f5f9;
+    min-height: 100dvh;
     -webkit-tap-highlight-color: transparent;
+    -webkit-text-size-adjust: 100%;
     text-rendering: optimizeLegibility;
   }
 
   body {
     min-height: 100dvh;
     margin: 0;
+    background-color: #070a12;
     overflow-x: hidden;
+  }
+
+  #root {
+    min-height: 100dvh;
+    display: flex;
+    flex-direction: column;
+  }
+}
+
+/* Prevent standalone PWA rubber-band pull under translucent status bars */
+@media (display-mode: standalone) {
+  html,
+  body {
+    overscroll-behavior-y: none;
   }
 }
 

@@ -21,6 +21,7 @@ import {
   YT_QUALITY_LABELS,
   type YTPlayerInstance,
 } from '../lib/youtubeIframeApi';
+import { BrandMark } from './BrandLogo';
 import {
   IconExitFullscreen,
   IconFullscreen,
@@ -165,7 +166,6 @@ export const VideoPlayerSection = forwardRef<VideoPlayerHandle, VideoPlayerSecti
           ? [...data.videoStreams]
           : [];
 
-        // Also attach HLS manifest stream option if returned (supported natively on iOS/macOS Safari & mobile)
         if (typeof data?.hlsUrl === 'string' && data.hlsUrl.startsWith('https://')) {
           streams.push({
             quality: 'Auto (HLS)',
@@ -189,7 +189,6 @@ export const VideoPlayerSection = forwardRef<VideoPlayerHandle, VideoPlayerSecti
       }
     }, []);
 
-    // Reset & initialize engine whenever video source identity changes
     useEffect(() => {
       setIsPlaying(false);
       setYtHasStarted(false);
@@ -219,7 +218,6 @@ export const VideoPlayerSection = forwardRef<VideoPlayerHandle, VideoPlayerSecti
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [source?.cacheKey, source?.localObjectUrl, source?.type, source?.youtubeId]);
 
-    // Mount / destroy YouTube IFrame Player cleanly
     useEffect(() => {
       if (engineMode !== 'youtube' || !source?.youtubeId || !ytMountHostRef.current) {
         if (ytPlayerRef.current) {
@@ -323,7 +321,6 @@ export const VideoPlayerSection = forwardRef<VideoPlayerHandle, VideoPlayerSecti
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [engineMode, source?.youtubeId, triggerBlockedYouTubeFallback]);
 
-    // Smooth 60ms clock sync for YouTube IFrame Player
     useEffect(() => {
       if (engineMode !== 'youtube') return;
 
@@ -475,7 +472,6 @@ export const VideoPlayerSection = forwardRef<VideoPlayerHandle, VideoPlayerSecti
       };
     }, [isFullscreen]);
 
-    // Desktop Keyboard Shortcuts
     useEffect(() => {
       const onKeyDown = (e: KeyboardEvent) => {
         if (!source) return;
@@ -660,7 +656,7 @@ export const VideoPlayerSection = forwardRef<VideoPlayerHandle, VideoPlayerSecti
     const bufferedPercent = Math.min(100, bufferedFraction * 100);
 
     const effectiveBottomPercent = controlsVisible
-      ? Math.max(subtitleStyle.bottomMargin, isFullscreen ? 14 : 17)
+      ? Math.max(subtitleStyle.bottomMargin, isFullscreen ? 15 : 17)
       : subtitleStyle.bottomMargin;
 
     const isPipelineRunning =
@@ -668,7 +664,6 @@ export const VideoPlayerSection = forwardRef<VideoPlayerHandle, VideoPlayerSecti
       progress.stage !== 'completed' &&
       progress.stage !== 'error';
 
-    // Let YouTube iframe handle initial unstarted tap directly so its own centered play button doesn't overlap ours
     const allowDirectYtFirstTap = engineMode === 'youtube' && !ytHasStarted;
 
     return (
@@ -687,7 +682,7 @@ export const VideoPlayerSection = forwardRef<VideoPlayerHandle, VideoPlayerSecti
             <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 {isPipelineRunning && (
-                  <span className="inline-block h-2.5 w-2.5 animate-pulse rounded-full bg-brand-400" />
+                  <span className="inline-block h-2.5 w-2.5 shrink-0 animate-pulse rounded-full bg-brand-400" />
                 )}
                 <span
                   className={`text-xs font-bold sm:text-sm ${
@@ -777,7 +772,7 @@ export const VideoPlayerSection = forwardRef<VideoPlayerHandle, VideoPlayerSecti
           </div>
         )}
 
-        {/* Unified Custom Video Player Container */}
+        {/* Unified Custom Video Player Container (dynamic 100dvh + safe-area aware) */}
         <div
           ref={playerContainerRef}
           onMouseMove={() => {
@@ -785,16 +780,45 @@ export const VideoPlayerSection = forwardRef<VideoPlayerHandle, VideoPlayerSecti
           }}
           className={
             isFullscreen
-              ? 'fixed inset-0 z-50 flex h-[100dvh] w-screen select-none items-center justify-center overflow-hidden bg-black'
+              ? 'fixed inset-0 z-50 flex h-[100dvh] w-full select-none items-center justify-center overflow-hidden bg-black'
               : 'relative aspect-video w-full select-none overflow-hidden rounded-2xl border border-slate-800/90 bg-black shadow-2xl'
           }
         >
-          {/* Empty State */}
+          {/* Fullscreen Top Safe-Area Header (prevents top buttons from colliding with Notch / Dynamic Island / Status Bar) */}
+          {isFullscreen && source && (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                paddingTop: 'calc(12px + env(safe-area-inset-top, 0px))',
+                paddingLeft: 'calc(16px + env(safe-area-inset-left, 0px))',
+                paddingRight: 'calc(16px + env(safe-area-inset-right, 0px))',
+                paddingBottom: '12px',
+              }}
+              className={`absolute inset-x-0 top-0 z-30 flex items-center justify-between gap-3 bg-gradient-to-b from-black/85 via-black/40 to-transparent transition-opacity duration-200 ${
+                controlsVisible || !isPlaying
+                  ? 'opacity-100'
+                  : 'pointer-events-none opacity-0'
+              }`}
+            >
+              <p className="truncate text-xs font-bold text-slate-100 sm:text-sm">
+                {source.title}
+              </p>
+              <button
+                type="button"
+                onClick={toggleFullscreen}
+                className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl border border-white/15 bg-black/60 px-3 py-1.5 text-xs font-bold text-white backdrop-blur transition hover:bg-white/20"
+                aria-label="چوونەدەرەوە لە پڕشاشە"
+              >
+                <IconExitFullscreen className="h-4 w-4 text-brand-400" />
+                <span>بچووککردنەوە</span>
+              </button>
+            </div>
+          )}
+
+          {/* Empty State with New Redesigned BrandMark */}
           {!source && (
-            <div className="flex h-full w-full flex-col items-center justify-center gap-2.5 p-6 text-center">
-              <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-cinema-850 text-brand-400">
-                <IconSubtitles className="h-6 w-6" />
-              </div>
+            <div className="flex h-full w-full flex-col items-center justify-center gap-3 p-6 text-center">
+              <BrandMark className="h-14 w-14 drop-shadow-[0_6px_18px_rgba(245,158,11,0.25)]" />
               <p className="text-sm font-semibold text-slate-300">
                 لینکی ڤیدیۆیەکی یوتیوب دابنێ یان ڤیدیۆیەکی ناو ئامێرەکەت هەڵبژێرە
               </p>
@@ -823,7 +847,7 @@ export const VideoPlayerSection = forwardRef<VideoPlayerHandle, VideoPlayerSecti
               <button
                 type="button"
                 onClick={() => attachFileInputRef.current?.click()}
-                className="inline-flex items-center gap-2 rounded-xl bg-brand-500 px-4 py-2.5 text-xs font-extrabold text-cinema-950 transition hover:bg-brand-400 sm:text-sm"
+                className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-brand-500 px-4 py-2.5 text-xs font-extrabold text-cinema-950 transition hover:bg-brand-400 sm:text-sm"
               >
                 <IconVideoFile className="h-4 w-4" />
                 <span>هەڵبژاردنی فایلی ڤیدیۆکە</span>
@@ -841,7 +865,7 @@ export const VideoPlayerSection = forwardRef<VideoPlayerHandle, VideoPlayerSecti
             />
           )}
 
-          {/* Native HTML5 <video> for Local Files & Blocked-YouTube Fallback Streams */}
+          {/* Native HTML5 <video> */}
           {source && (engineMode === 'local' || engineMode === 'fallback-html5') && (
             <video
               ref={htmlVideoRef}
@@ -929,7 +953,7 @@ export const VideoPlayerSection = forwardRef<VideoPlayerHandle, VideoPlayerSecti
               <button
                 type="button"
                 onClick={() => attachFileInputRef.current?.click()}
-                className="inline-flex items-center gap-2 rounded-xl bg-brand-500 px-4 py-2.5 text-xs font-extrabold text-cinema-950 shadow-lg transition hover:bg-brand-400 active:scale-[0.98] sm:text-sm"
+                className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-brand-500 px-4 py-2.5 text-xs font-extrabold text-cinema-950 shadow-lg transition hover:bg-brand-400 active:scale-[0.98] sm:text-sm"
               >
                 <IconVideoFile className="h-4 w-4" />
                 <span>هاوپێچکردنی کۆپیی داگیراوی ڤیدیۆکە</span>
@@ -937,7 +961,7 @@ export const VideoPlayerSection = forwardRef<VideoPlayerHandle, VideoPlayerSecti
             </div>
           )}
 
-          {/* Gesture & Click Layer (active once YouTube starts or immediately for HTML5 video) */}
+          {/* Gesture & Click Layer */}
           {source &&
             (engineMode === 'local' ||
               engineMode === 'fallback-html5' ||
@@ -948,21 +972,31 @@ export const VideoPlayerSection = forwardRef<VideoPlayerHandle, VideoPlayerSecti
               />
             )}
 
-          {/* Double-Tap Seek Visual Ripple Feedback (-10s / +10s) */}
+          {/* Double-Tap Seek Visual Ripple Feedback (Safe-Area Inset Aware in Landscape) */}
           {seekIndicator && (
             <div
               key={seekIndicator.key}
               onAnimationEnd={() => setSeekIndicator(null)}
-              className={`pointer-events-none absolute top-1/2 z-20 -translate-y-1/2 animate-ping rounded-full bg-black/70 px-4 py-2 text-xs font-bold text-white backdrop-blur ${
-                seekIndicator.side === 'left' ? 'left-8' : 'right-8'
-              }`}
-              style={{ animationIterationCount: 1, animationDuration: '550ms' }}
+              style={
+                seekIndicator.side === 'left'
+                  ? {
+                      left: 'calc(2rem + env(safe-area-inset-left, 0px))',
+                      animationIterationCount: 1,
+                      animationDuration: '550ms',
+                    }
+                  : {
+                      right: 'calc(2rem + env(safe-area-inset-right, 0px))',
+                      animationIterationCount: 1,
+                      animationDuration: '550ms',
+                    }
+              }
+              className="pointer-events-none absolute top-1/2 z-20 -translate-y-1/2 animate-ping rounded-full bg-black/70 px-4 py-2 text-xs font-bold text-white backdrop-blur"
             >
               {seekIndicator.label}
             </div>
           )}
 
-          {/* Perfectly Centered Play Button when Paused (never overlaps YouTube's initial unstarted button!) */}
+          {/* Perfectly Centered Play Button when Paused */}
           {source &&
             !isPlaying &&
             (engineMode === 'local' ||
@@ -986,9 +1020,15 @@ export const VideoPlayerSection = forwardRef<VideoPlayerHandle, VideoPlayerSecti
               dir="rtl"
               style={{
                 unicodeBidi: 'isolate',
-                bottom: `calc(${effectiveBottomPercent}% + env(safe-area-inset-bottom, 0px))`,
-                paddingLeft: 'max(1rem, env(safe-area-inset-left, 1rem))',
-                paddingRight: 'max(1rem, env(safe-area-inset-right, 1rem))',
+                bottom: isFullscreen
+                  ? `calc(${effectiveBottomPercent}% + env(safe-area-inset-bottom, 0px))`
+                  : `${effectiveBottomPercent}%`,
+                paddingLeft: isFullscreen
+                  ? 'calc(16px + env(safe-area-inset-left, 0px))'
+                  : '16px',
+                paddingRight: isFullscreen
+                  ? 'calc(16px + env(safe-area-inset-right, 0px))'
+                  : '16px',
               }}
               className="pointer-events-none absolute inset-x-0 z-20 flex flex-col items-center transition-all duration-150"
             >
@@ -1029,15 +1069,22 @@ export const VideoPlayerSection = forwardRef<VideoPlayerHandle, VideoPlayerSecti
             </div>
           )}
 
-          {/* Quick Popover Menus */}
+          {/* Quick Popover Menus (Safe-Area & Landscape Height Constrained) */}
           {source && openMenu !== 'none' && (
             <div
               onClick={(e) => e.stopPropagation()}
               style={{
-                bottom: 'calc(3.6rem + env(safe-area-inset-bottom, 0px))',
-                left: 'max(0.75rem, env(safe-area-inset-left, 0.75rem))',
+                bottom: isFullscreen
+                  ? 'calc(4.25rem + env(safe-area-inset-bottom, 0px))'
+                  : '3.6rem',
+                left: isFullscreen
+                  ? 'calc(16px + env(safe-area-inset-left, 0px))'
+                  : '12px',
+                maxHeight: isFullscreen
+                  ? 'calc(100dvh - 6rem - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px))'
+                  : '75%',
               }}
-              className="absolute z-30 w-64 max-w-[85vw] rounded-xl border border-slate-700/90 bg-cinema-900/95 p-3 text-xs text-slate-100 shadow-2xl backdrop-blur-md"
+              className="absolute z-30 w-64 max-w-[85vw] overflow-y-auto overscroll-contain rounded-xl border border-slate-700/90 bg-cinema-900/95 p-3 text-xs text-slate-100 shadow-2xl backdrop-blur-md"
             >
               {openMenu === 'speed' && (
                 <div className="space-y-1">
@@ -1202,7 +1249,7 @@ export const VideoPlayerSection = forwardRef<VideoPlayerHandle, VideoPlayerSecti
             </div>
           )}
 
-          {/* Bottom YouTube-Grade Control Bar */}
+          {/* Bottom YouTube-Grade Control Bar (Additive Safe-Area Padding in Fullscreen!) */}
           {source &&
             (engineMode === 'local' ||
               engineMode === 'fallback-html5' ||
@@ -1210,9 +1257,15 @@ export const VideoPlayerSection = forwardRef<VideoPlayerHandle, VideoPlayerSecti
               <div
                 onClick={(e) => e.stopPropagation()}
                 style={{
-                  paddingBottom: 'max(0.5rem, env(safe-area-inset-bottom, 0.5rem))',
-                  paddingLeft: 'max(0.75rem, env(safe-area-inset-left, 0.75rem))',
-                  paddingRight: 'max(0.75rem, env(safe-area-inset-right, 0.75rem))',
+                  paddingBottom: isFullscreen
+                    ? 'calc(12px + env(safe-area-inset-bottom, 0px))'
+                    : '10px',
+                  paddingLeft: isFullscreen
+                    ? 'calc(16px + env(safe-area-inset-left, 0px))'
+                    : '12px',
+                  paddingRight: isFullscreen
+                    ? 'calc(16px + env(safe-area-inset-right, 0px))'
+                    : '12px',
                 }}
                 className={`absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black/95 via-black/70 to-transparent pt-6 transition-opacity duration-200 ${
                   controlsVisible || !isPlaying

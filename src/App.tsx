@@ -14,6 +14,7 @@ import {
   listSubtitleHistory,
   updateCachedCueLine,
 } from './lib/db';
+import { normalizeSoraniSubtitleText } from './lib/soraniPostProcessor';
 import {
   getLocalFileFingerprint,
   getYouTubeCacheKey,
@@ -610,18 +611,21 @@ export const App: React.FC = () => {
       const key = activeSource?.cacheKey;
       if (!key) return;
 
+      const normalizedText = normalizeSoraniSubtitleText(newText);
+      if (!normalizedText) return;
+
       setCompletedCuesMap((prev) => {
         const existing = prev.get(key);
         if (!existing) return prev;
         const next = new Map(prev);
         next.set(
           key,
-          existing.map((c) => (c.id === cueId ? { ...c, translatedText: newText } : c))
+          existing.map((c) => (c.id === cueId ? { ...c, translatedText: normalizedText } : c))
         );
         return next;
       });
 
-      await updateCachedCueLine(key, cueId, newText);
+      await updateCachedCueLine(key, cueId, normalizedText);
       await refreshHistory();
     },
     [activeSource?.cacheKey, refreshHistory]
@@ -701,12 +705,14 @@ export const App: React.FC = () => {
         }}
       />
 
-      {/* Main Content Container */}
+      {/* Main Content Container (Additive safe-area padding on left, right, and bottom!) */}
       <main
-        className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-4 py-4"
+        className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-4 pt-4"
         style={{
-          paddingLeft: 'max(0.875rem, env(safe-area-inset-left))',
-          paddingRight: 'max(0.875rem, env(safe-area-inset-right))',
+          paddingLeft: 'calc(var(--side-base-pad, 14px) + env(safe-area-inset-left, 0px))',
+          paddingRight: 'calc(var(--side-base-pad, 14px) + env(safe-area-inset-right, 0px))',
+          paddingBottom:
+            'calc(var(--footer-base-pad, 16px) + env(safe-area-inset-bottom, 0px) + 16px)',
         }}
       >
         {/* 2. Source Selector */}
